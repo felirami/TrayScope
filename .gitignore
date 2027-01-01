@@ -1,0 +1,17 @@
+/out/
+/obj/
+/bin/
+/artifacts/
+/.vs/
+*.user
+*.suo
+*.pdb
+*.csv
+*.log
+*.local
+*.zip
+*.exe
+*.dll
+*.ini
+Thumbs.db
+Desktop.ini
