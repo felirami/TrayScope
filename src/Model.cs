@@ -52,7 +52,7 @@ namespace TrayScope
 
     internal static class Catalog
     {
-        internal const string Version = "0.1.0";
+        internal const string Version = "0.2.0";
         internal static readonly Module[] All = (Module[])Enum.GetValues(typeof(Module));
         internal static readonly Module[] Widgets = All.Where(m =>
                 m > Module.Overview && m < Module.Sessions
@@ -240,6 +240,8 @@ namespace TrayScope
         public DateTimeOffset Time = DateTimeOffset.Now;
         public double Cpu = NA,
             CpuTemp = NA,
+            HottestCore = NA,
+            PackageTemp = NA,
             ClockMHz = NA,
             CpuWatts = NA;
         public double[] CoreLoad = new double[0],
@@ -247,6 +249,9 @@ namespace TrayScope
         public string CpuName = "",
             GpuName = "",
             TempSource = "",
+            SourceCode = "",
+            PackageKind = "",
+            SensorNote = "",
             GpuSource = "";
         public int Threads,
             Processes;
@@ -302,6 +307,20 @@ namespace TrayScope
             Large = new List<TaskUsage>();
         public List<Peripheral> Devices = new List<Peripheral>();
         public bool BluetoothKnown;
+
+        // The plotted value is a preference. A warmer exposed sensor still triggers an alert.
+        public double AlertTemperature
+        {
+            get
+            {
+                double highest = CpuTemp;
+                if (Fmt.Valid(PackageTemp) && (!Fmt.Valid(highest) || PackageTemp > highest))
+                    highest = PackageTemp;
+                if (Fmt.Valid(HottestCore) && (!Fmt.Valid(highest) || HottestCore > highest))
+                    highest = HottestCore;
+                return highest;
+            }
+        }
         public bool Eligible
         {
             get

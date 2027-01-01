@@ -141,6 +141,159 @@ namespace TrayScope
             Check(failed && fake.Writes == 0, "block unknown starting mode");
         }
 
+        static void NativeTests()
+        {
+            var snap = new Sample();
+            var values = new CpuReadings();
+            values.Add("CPU/0/Temperature/DistanceToTarget", 42);
+            values.Add("CPU/0/PMT/SoC/0/Temperature", 99);
+            values.Add("CPU/0/PMT/L3/1/Temperature", 80);
+            values.Add("CPU/0/Temperature/Package", double.NaN);
+            values.Add("CPU/0/Temperature/Package", 0);
+            values.Add("CPU/0/Temperature/Tctl", 155);
+            Check(!values.CopyTo(snap, false), "ignore distance, cache, SoC and invalid readings");
+            values.Add("CPU/0/Temperature/TctlTdie", 85.3);
+            values.Add("CPU/0/PMT/Core/0/Temperature", 66.2);
+            values.Add("CPU/0/PMT/Core/1/Temperature", 71.7);
+            Check(
+                values.CopyTo(snap, false)
+                    && snap.CpuTemp == 85.3
+                    && snap.HottestCore == 71.7
+                    && snap.CoreTemp.Length == 2,
+                "AMD die and core telemetry"
+            );
+            Check(
+                values.CopyTo(snap, true) && snap.CpuTemp == 71.7 && snap.PackageTemp == 85.3,
+                "select core without losing die reading"
+            );
+            values = new CpuReadings();
+            values.Add("CPU/0/Temperature/Tctl", 93);
+            values.Add("CPU/0/Temperature/Tdie", 75);
+            Check(
+                values.CopyTo(snap, false) && snap.CpuTemp == 75,
+                "physical die preferred to offset control value"
+            );
+            values = new CpuReadings();
+            values.Add("CPU/0/Temperature/Package", 77);
+            values.Add("CPU/0/Core/0/Temperature", 70);
+            values.Add("CPU/0/Temperature/MaximumCore", 80);
+            values.Add("CPU/1/Temperature/Package", 81);
+            Check(
+                values.CopyTo(snap, false) && snap.PackageTemp == 81 && snap.HottestCore == 80,
+                "Intel package and maximum core readings"
+            );
+            values = new CpuReadings();
+            values.Add("CPU/0/Core/2/Temperature", 56.8);
+            Check(
+                values.CopyTo(snap, false) && snap.CpuTemp == 56.8 && !Fmt.Valid(snap.PackageTemp),
+                "core-only fallback"
+            );
+            Check(
+                snap.CoreTemp.Length == 3 && !Fmt.Valid(snap.CoreTemp[0]) && snap.CoreTemp[2] == 56.8,
+                "sparse cores retain indices"
+            );
+            values.Add("CPU/0/Power/Package", 35.5);
+            values.Add("CPU/0/Power/Cores", 12);
+            values.Add("CPU/0/Clock/Nominal", 3.2e9);
+            values.Add("CPU/0/Core/0/Clock", 3.4e9);
+            values.Add("CPU/0/Core/1/Clock", 3.8e9);
+            values.Add("CPU/0/Core/2/Clock", double.PositiveInfinity);
+            values.Add("CPU/0/Temperature/Package", 71.25);
+            Check(
+                values.CopyTo(snap, false) && snap.CpuWatts == 35.5 && snap.ClockMHz == 3600,
+                "CPU package watts and mean core MHz"
+            );
+            using (var channel = MemoryMappedFile.CreateNew(null, 4096))
+            using (var data = channel.CreateViewAccessor())
+            {
+                CpuBridge.Encode(data, snap, true);
+                var target = new Sample();
+                Check(
+                    CpuBridge.Decode(data, target, true)
+                        && target.CpuTemp == 56.8
+                        && target.SourceCode == "NativeCore"
+                        && target.PackageTemp == 71.25
+                        && target.CpuWatts == 35.5
+                        && target.ClockMHz == 3600
+                        && target.CoreTemp.Length == 3,
+                    "bounded CPU message preserves values and choice"
+                );
+                data.Write(4, int.MaxValue);
+                Check(!CpuBridge.Decode(data, new Sample(), false), "oversized CPU message ignored");
+                CpuBridge.Encode(data, snap, false);
+                Check(
+                    !CpuBridge.Decode(data, new Sample(), false),
+                    "failed update never reuses an earlier value"
+                );
+            }
+            Check(
+                CpuBridge.Serve(new[] { "--cpu-reader", "0", "invalid" }) == 2,
+                "refuse invalid reader invocation"
+            );
+            int requests = 0;
+            using (
+                var declined = new BuiltInCpu(
+                    delegate
+                    {
+                        requests++;
+                        throw new System.ComponentModel.Win32Exception(1223);
+                    }
+                )
+            )
+            {
+                var basic = new Sample();
+                Check(
+                    !declined.Read(basic, false)
+                        && !Fmt.Valid(basic.CpuTemp)
+                        && declined.Detail.Contains("declined"),
+                    "UAC cancellation keeps readings unavailable"
+                );
+                for (int i = 0; i < 20; i++)
+                    declined.Read(basic, false);
+                Check(requests == 1, "no repeated UAC prompts on polling");
+                declined.Dispose();
+                declined.Read(basic, true);
+                Check(requests == 2, "allow explicit retry");
+            }
+            var resources = typeof(Tests).Assembly.GetManifestResourceNames();
+            Check(
+                resources.Contains("TrayScope.Notices")
+                    && resources.Contains("TrayScope.License")
+                    && resources.Contains("TrayScope.Lib.BlackSharp.Hardware.CPU.dll")
+                    && resources.Contains("TrayScope.Lib.BlackSharp.Driver.dll"),
+                "executable includes notices and sensor libraries"
+            );
+        }
+
+        static void Independent()
+        {
+            // This path deliberately has no access to Core Temp or LibreHardwareMonitor.
+            using (var reader = new BuiltInCpu())
+            {
+                for (int i = 0; i < 6; i++)
+                {
+                    var sample = new Sample();
+                    bool valid = reader.Read(sample, false);
+                    Console.WriteLine(
+                        "{0:HH:mm:ss} {1} {2} | package {3}, hottest core {4}, cores {5} {6}",
+                        DateTime.Now,
+                        sample.TempSource,
+                        Fmt.C(sample.CpuTemp),
+                        Fmt.C(sample.PackageTemp),
+                        Fmt.C(sample.HottestCore),
+                        sample.CoreTemp.Length,
+                        reader.Detail
+                    );
+                    Console.WriteLine("CPU {0} W, {1} MHz", sample.CpuWatts, sample.ClockMHz);
+                    if (reader.Failure != null)
+                        Console.WriteLine(reader.Failure);
+                    Check(valid && Fmt.Valid(sample.CpuTemp), "standalone CPU sample");
+                    if (i < 5)
+                        Thread.Sleep(1000);
+                }
+            }
+        }
+
         static void CoreTests()
         {
             using (var map = MemoryMappedFile.CreateNew(null, 4096))
@@ -195,6 +348,9 @@ namespace TrayScope
         {
             var prefs = new Preferences();
             string file = Path.Combine(root, "state.txt");
+            Check(!prefs.NativeCpu.HasValue && !prefs.PreferCore, "first run asks before native access");
+            prefs.NativeCpu = true;
+            prefs.PreferCore = true;
             prefs.Interval = 5;
             prefs.For(Module.Memory).Tray = true;
             prefs.Theme = Theme.Dark;
@@ -207,6 +363,7 @@ namespace TrayScope
                 loaded.Interval == 5 && loaded.Range == 3600 && loaded.Theme == Theme.Dark,
                 "settings persist"
             );
+            Check(loaded.NativeCpu == true && loaded.PreferCore, "native preferences round trip");
             Check(loaded.For(Module.Memory).Tray && loaded.Zones.Count == 0, "widgets and empty zones");
             File.WriteAllText(
                 file,
@@ -243,6 +400,7 @@ namespace TrayScope
                 TempSource = "local private",
                 CpuWatts = 25.5,
             };
+            Check(!loaded.NativeCpu.HasValue, "old preferences ask before enabling the driver");
             Check(s.Eligible, "valid full-speed data");
             s.Max = false;
             Check(!s.Eligible, "auto excluded");
@@ -269,6 +427,8 @@ namespace TrayScope
             Check(!s.Eligible, "plan change excluded");
             s.Switching = false;
             Thread.CurrentThread.CurrentCulture = new CultureInfo("es-CL");
+            s.SourceCode = "=INJECTION";
+            s.HottestCore = s.CpuTemp;
             var line = Sessions.Encode(s, 95);
             Check(
                 line.Contains("83.5,69.4") && !line.Contains("private") && !line.Contains("INJECTION"),
@@ -278,12 +438,12 @@ namespace TrayScope
             var log = new Sessions(root);
             log.Start();
             log.Record(s, 95);
-            s.CpuTemp = 95;
+            s.CpuTemp = s.HottestCore = 95;
             log.Record(s, 95);
             s.Plan = Plan.Balanced;
             s.Gpu = 22;
             log.Record(s, 95);
-            s.CpuTemp = double.NaN;
+            s.CpuTemp = s.HottestCore = double.NaN;
             log.Record(s, 95);
             log.Recording = false;
             log.Record(s, 95);
@@ -310,6 +470,53 @@ namespace TrayScope
                     + "\r\nbroken,row\r\n"
             );
             Check(Sessions.Load(legacy).Count == 1, "legacy file skips partial row");
+            File.WriteAllLines(
+                legacy,
+                new[]
+                {
+                    string.Join(",", Sessions.Header.Split(',').Take(25)),
+                    string.Join(",", line.Split(',').Take(25)),
+                }
+            );
+            Check(Sessions.Load(legacy).Cpu.Mean == 83.5, "0.1 CSV keeps original reading");
+            s.CpuTemp = s.HottestCore = 77.25;
+            s.PackageTemp = 97.5;
+            s.SourceCode = "NativeCore";
+            s.Gpu = 70;
+            var native = Sessions.Encode(s, 95);
+            var fields = native.Split(',');
+            Check(
+                s.AlertTemperature == 97.5 && fields[15] == "True",
+                "warmer package warns even with core displayed"
+            );
+            Check(
+                fields[7] == "77.25"
+                    && fields[24] == "NativeCore"
+                    && fields[25] == "77.25"
+                    && fields[26] == "97.5",
+                "log independent temperatures"
+            );
+            s.CpuTemp = s.PackageTemp = 90;
+            s.HottestCore = 99;
+            s.SourceCode = "NativePackage";
+            Check(s.AlertTemperature == 99, "hotter core warns with package displayed");
+            string package = Sessions.Encode(s, 95);
+            File.WriteAllLines(legacy, new[] { Sessions.Header, package });
+            var v2 = Sessions.Load(legacy);
+            Check(
+                v2.Cpu.Mean == 90 && v2.Warnings == 1 && v2.CpuBasis == "Built-in package / die",
+                "new CSV preserves graph basis and warning"
+            );
+            File.WriteAllLines(legacy, new[] { Sessions.Header, package, native });
+            v2 = Sessions.Load(legacy);
+            Check(
+                v2.MixedSources && v2.Loaded.MixedSources && v2.Insight().Contains("sensor changed"),
+                "do not infer a plan delta across sensors"
+            );
+            s.HottestCore = double.NaN;
+            Check(Sessions.Encode(s, 95).Split(',')[7] == "", "package never logged as hottest core");
+            s.CpuTemp = s.PackageTemp = double.NaN;
+            Check(!Fmt.Valid(s.AlertTemperature), "unavailable alert sensor stays missing");
             var state = new State(loaded, root);
             state.Push(new Sample { Time = DateTimeOffset.Now.AddHours(-2) });
             state.Push(new Sample { Time = DateTimeOffset.Now });
@@ -359,6 +566,7 @@ namespace TrayScope
             var p = new Preferences
             {
                 Theme = Theme.Dark,
+                NativeCpu = true,
                 ShowStrip = true,
                 Bluetooth = true,
                 Hotkey = true,
@@ -382,7 +590,8 @@ namespace TrayScope
                     Processes = 164,
                     CpuWatts = 43.2,
                     ClockMHz = 3960,
-                    TempSource = "Core Temp · hottest core",
+                    TempSource = "Built-in · Tctl/Tdie",
+                    SourceCode = "NativePackage",
                     GpuName = "Dedicated graphics",
                     GpuSource = "NVIDIA NVML · adapter 0",
                     GpuWatts = 93.2,
@@ -441,9 +650,10 @@ namespace TrayScope
                 s.CoreLoad = Enumerable.Range(0, 16).Select(x => random.NextDouble() * 68 + 18).ToArray();
                 s.CoreTemp = Enumerable
                     .Range(0, 8)
-                    .Select(x => s.CpuTemp - random.NextDouble() * 8)
+                    .Select(x => s.CpuTemp - 4 - random.NextDouble() * 8)
                     .ToArray();
-                s.CoreTemp[0] = s.CpuTemp;
+                s.PackageTemp = s.CpuTemp;
+                s.HottestCore = s.CoreTemp[0] = s.CpuTemp - 4;
                 string[] names = { "Skyline", "Browser", "Studio", "Canvas", "Notes", "Terminal", "Files" };
                 for (int j = 0; j < names.Length; j++)
                     s.Busy.Add(
@@ -499,6 +709,13 @@ namespace TrayScope
             {
                 state.Pref.Theme = theme;
                 var design = new Design(state.Pref);
+                Image(
+                    SensorChoice.Content(design, delegate { }, delegate { }),
+                    462,
+                    0,
+                    theme + "-setup",
+                    design.Surface
+                );
                 foreach (Module m in Catalog.All)
                 {
                     Image(dashboard.Build(m, design), 1080, 742, theme + "-" + m, design.Canvas);
@@ -579,14 +796,73 @@ namespace TrayScope
             );
         }
 
-        static void Integration(string root)
+        static Button FindButton(DependencyObject parent, string name)
         {
-            // Exercise WPF and the actual notification-area host. No settings or hardware writes.
+            var b = parent as Button;
+            if (b != null && System.Windows.Automation.AutomationProperties.GetName(b) == name)
+                return b;
+            for (int i = 0; i < VisualTreeHelper.GetChildrenCount(parent); i++)
+            {
+                var found = FindButton(VisualTreeHelper.GetChild(parent, i), name);
+                if (found != null)
+                    return found;
+            }
+            return null;
+        }
+
+        static void SetupSmokeTest()
+        {
+            // Use an in-process fixture. Do not save real preferences or trigger hardware access.
+            bool pending = true,
+                options = false;
+            EventManager.RegisterClassHandler(
+                typeof(Window),
+                FrameworkElement.LoadedEvent,
+                new RoutedEventHandler(
+                    delegate(object sender, RoutedEventArgs args)
+                    {
+                        var dialog = (Window)sender;
+                        if (!pending || dialog.Title != "TrayScope · CPU temperature")
+                            return;
+                        pending = false;
+                        dialog.Opacity = 0;
+                        dialog.ShowInTaskbar = false;
+                        dialog.Dispatcher.BeginInvoke(
+                            new Action(
+                                delegate
+                                {
+                                    var basic = FindButton(dialog, "Use basic monitoring");
+                                    options =
+                                        FindButton(dialog, "Enable CPU readings") != null
+                                        && FindButton(dialog, "Licenses") != null;
+                                    if (basic == null)
+                                        dialog.Close();
+                                    else
+                                        basic.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                                }
+                            )
+                        );
+                    }
+                )
+            );
+            var pref = new Preferences();
+            Check(
+                SensorChoice.Ask(pref) == false && options && !pref.NativeCpu.HasValue,
+                "first-run basic choice and licensing"
+            );
+        }
+
+        static void Integration(string root, bool native)
+        {
+            // Exercise WPF and the actual notification-area host. No settings or firmware writes.
+            if (!native)
+                SetupSmokeTest();
             var app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
             var state = new State(
                 new Preferences
                 {
                     StartSmall = true,
+                    NativeCpu = true,
                     ShowStrip = false,
                     Interval = 1,
                     Logging = true,
@@ -598,6 +874,7 @@ namespace TrayScope
             using (var show = new EventWaitHandle(false, EventResetMode.AutoReset))
             using (var host = new Host(app, show, state))
             {
+                host.Limited = !native;
                 Exception failure = null;
                 var timeout = new System.Windows.Threading.DispatcherTimer
                 {
@@ -622,6 +899,32 @@ namespace TrayScope
                         if (phase++ == 0)
                         {
                             Check(state.Log.Stats.Total >= 2, "live session writes");
+                            if (native)
+                            {
+                                Check(
+                                    state.Now.SourceCode.StartsWith("Native")
+                                        && Fmt.Valid(state.Now.CpuTemp),
+                                    "built-in reader selected"
+                                );
+                                Check(
+                                    File.ReadAllText(state.Log.PathName).Contains(",Native"),
+                                    "live log records native source"
+                                );
+                                Console.WriteLine(
+                                    "Source {0}, package {1}, hottest {2}, {3} MHz, {4} W",
+                                    state.Now.TempSource,
+                                    Fmt.C(state.Now.PackageTemp),
+                                    Fmt.C(state.Now.HottestCore),
+                                    state.Now.ClockMHz,
+                                    state.Now.CpuWatts
+                                );
+                            }
+                            else
+                                Check(
+                                    !state.Now.SourceCode.StartsWith("Native")
+                                        && state.Now.SensorNote.Contains("Basic monitoring"),
+                                    "basic mode skips the reader"
+                                );
                             Check(
                                 state.Now.RamMax > 0 && Fmt.Valid(state.Now.Cpu),
                                 "live Windows readings"
@@ -703,16 +1006,21 @@ namespace TrayScope
         [STAThread]
         static int Main(string[] args)
         {
+            if (args.Length > 0 && args[0] == "--cpu-reader")
+                return CpuBridge.Serve(args);
             var root = Path.Combine(Path.GetTempPath(), "TrayScope-test-" + Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(root);
             try
             {
-                if (args.Contains("--render"))
+                if (args.Contains("--native"))
+                    Independent();
+                else if (args.Contains("--render"))
                     Render();
-                else if (args.Contains("--live"))
-                    Integration(root);
+                else if (args.Contains("--live") || args.Contains("--live-native"))
+                    Integration(root, args.Contains("--live-native"));
                 else
                 {
+                    NativeTests();
                     CoreTests();
                     CoolingTests();
                     SessionTests(root);

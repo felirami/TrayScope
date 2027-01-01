@@ -7,7 +7,7 @@
 <p align="center">A Windows system monitor that fits in your notification area.</p>
 
 <p align="center">
-  <a href="https://github.com/felirami/TrayScope/releases/latest"><strong>Download for Windows x64</strong></a>
+  <a href="https://github.com/felirami/TrayScope/releases/latest/download/TrayScope.exe"><strong>Download TrayScope.exe for Windows x64</strong></a>
   · <a href="docs/guide.md">User guide</a>
   · <a href="#build-from-source">Build from source</a>
   · <a href="LICENSE">MIT license</a>
@@ -17,21 +17,22 @@
 
 Click a tray widget to see a live graph. Pin a panel, drag it by the title, then open another alongside it. Use the floating strip for more space or hide it and keep just a number or a set of bars beside the Windows clock.
 
-TrayScope is an independent C# and WPF project inspired by [Stats for macOS](https://github.com/exelban/stats). It reads local Windows data. There is no account, telemetry server, bundled driver or background service. Screenshots show synthetic examples rendered by the test suite.
+TrayScope is an independent C# and WPF project inspired by [Stats for macOS](https://github.com/exelban/stats). Measurements stay on your PC. The optional CPU reader is built into the executable. Screenshots use synthetic readings from the test suite.
 
 ## Get started
 
-1. Download the portable **win-x64 ZIP** from [Releases](https://github.com/felirami/TrayScope/releases/latest). Extract it and open `TrayScope.exe`. The executable is unsigned. Check the published SHA-256 or build from source.
-2. Open **Settings → Widgets**. Choose Everyday, Gaming or Minimal, then pick which modules appear in the tray and strip. Look under the Windows overflow arrow if a tray icon is hidden.
-3. Click a widget for details or right-click a tray icon for quick actions. Closing the dashboard keeps monitoring active. Choose **Exit TrayScope** to quit.
+1. [Download TrayScope.exe](https://github.com/felirami/TrayScope/releases/latest/download/TrayScope.exe) and open it from its own folder. The EXE is unsigned. [Releases](https://github.com/felirami/TrayScope/releases/latest) includes SHA-256 checksums and an optional ZIP with the guide and license files.
+2. Choose **Enable CPU readings** and approve the Windows prompt for the CPU reader. On supported processors, open **Sensors** to see package temperature, hottest core and individual readings. No installer, separate monitoring app or runtime download is needed.
+3. Prefer to skip administrator access? Choose **Use basic monitoring**. You can change this later under **Sensors → Set up**.
+4. Open **Settings → Widgets** to pick Everyday, Gaming or Minimal. Click a widget for details or right-click for quick actions. Look under the Windows overflow arrow for hidden icons. Closing the dashboard leaves monitoring active. Choose **Exit TrayScope** to quit.
 
-Use Windows 10 or 11 x64 with .NET Framework 4.8 or later. Start as a normal user. Most readings come directly from Windows. Availability varies by driver, permissions and hardware. A dash means there is no reading.
+Use Windows 10 or 11 x64 with .NET Framework 4.8 or later. Start as a normal user. A dash means a reading is unavailable. When upgrading, choose **Exit TrayScope** in the old version first. Settings and recordings stay in your local app data folder.
 
 ## What you can see
 
 | Module | Readings |
 | --- | --- |
-| CPU | Utilization, logical processor bars, frequency, hottest reported core, top processes |
+| CPU | Utilization, logical processor bars, frequency, package power, package and core temperatures, top processes |
 | GPU | NVIDIA load, temperature, VRAM, clock and power where supported, with Windows engine load as a fallback |
 | Memory | Physical use, cache, committed memory and largest working sets |
 | Storage | Fixed volume capacity and physical read/write rates |
@@ -48,7 +49,11 @@ Choose light, dark or system appearance. Set the sampling interval to 1, 2, 5 or
 
 ### Temperature and gaming
 
-CPU temperature requires a compatible running provider, either [Core Temp](https://www.alcpu.com/CoreTemp/) or [LibreHardwareMonitor](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor). Install and run it separately under its own license. Leave Core Temp in absolute temperature mode. A supported NVIDIA driver can provide GPU readings on its own.
+The built-in reader uses [BlackSharp.Hardware.CPU](https://github.com/Blacktempel/BlackSharp.Hardware/tree/4dc9afe7823f7acb01e69c1c28eff96f3a6bfde3/BlackSharp.Hardware.CPU) and the Microsoft-signed [HAWK driver](https://github.com/Blacktempel/BlackSharp.Driver). Windows may ask for permission each launch. The reader runs separately from a standard-user dashboard and releases its driver session on exit. See the [security notes](SECURITY.md) for details. Support depends on your CPU, firmware and Windows policy. Hardware testing included a Ryzen 7 5800H. Keep Windows security protections enabled.
+
+**Package / die** is the default CPU reading. Switch to **Hottest core** in **Settings → General**. Warnings use the warmer value. Sessions save both when available and flag a change of sensor during a plan comparison. If built-in readings are unavailable, TrayScope can use Core Temp or LibreHardwareMonitor if already running. A supported NVIDIA driver can supply GPU temperatures independently.
+
+![Sensors dashboard showing the built-in CPU reader, core temperatures and optional cooling controls](docs/images/sensors.png)
 
 **Fan control is device-specific.** The optional Lenovo integration checks for Legion 5 Pro 16ACH6H, machine type `82JQ`, BIOS `GKCN65WW`, and elevation. Other models can use the monitoring features. TrayScope never changes cooling on launch. On supported hardware, maximum fans use Lenovo Custom mode. The Windows power plan is a separate choice. Exiting leaves the last setting in place. See the [cooling and session guide](docs/guide.md#compare-two-power-plans) before changing modes.
 
@@ -58,7 +63,7 @@ CPU temperature requires a compatible running provider, either [Core Temp](https
 
 ## Build from source
 
-The Windows build uses the in-box .NET Framework C# compiler. No package restore or downloaded SDK is needed for this path.
+The reference build uses the Windows .NET Framework C# compiler. The first build downloads the pinned NuGet packages in [sensors.lock.json](sensors.lock.json), verifies the package and library hashes and embeds the libraries. Subsequent builds reuse the local cache. For an offline build, pass `-PackageSource` with a directory of the pinned NuGet packages.
 
 ```powershell
 git clone https://github.com/felirami/TrayScope.git
@@ -67,8 +72,8 @@ Set-Location TrayScope
 .\out\TrayScope.exe
 ```
 
-Use `build.cmd -Test -Render` to generate the UI gallery under `out\previews`. Use `out\Checks.exe --live` for a short, read-only Windows integration check. The optional SDK-style project is for Visual Studio users with the .NET desktop workload and .NET Framework 4.8 targeting pack.
+Use `build.cmd -Test -Render` to generate the UI gallery under `out\previews`. Use `out\Checks.exe --live` for a basic Windows integration check. On supported hardware, `out\Checks.exe --live-native` also exercises the CPU reader and can prompt for Windows administrator permission. The optional SDK-style project is for Visual Studio users with the .NET desktop workload and .NET Framework 4.8 targeting pack.
 
 ## Contribute
 
-See [CONTRIBUTING.md](CONTRIBUTING.md) for the sampler architecture, test commands and hardware support policy. [SECURITY.md](SECURITY.md) explains the privilege boundary and reporting process. Source and original artwork are available under the [MIT license](LICENSE).
+See [CONTRIBUTING.md](CONTRIBUTING.md) for the sampler architecture, test commands and hardware support policy. [SECURITY.md](SECURITY.md) explains the privilege boundary and reporting process. The original source and artwork use the [MIT license](LICENSE). See [third-party notices](THIRD-PARTY-NOTICES.txt) for bundled components, including MPL-2.0 sources.

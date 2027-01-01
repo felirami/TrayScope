@@ -145,7 +145,7 @@ namespace TrayScope
                 () =>
                     S.Working ? "Updating Lenovo controls…"
                     : S.Log.Error != null ? S.Log.Error
-                    : S.Hot && P.Alert ? "CPU warning  ·  " + Fmt.C(N.CpuTemp)
+                    : S.Hot && P.Alert ? "CPU warning  ·  " + Fmt.C(N.AlertTemperature)
                     : !string.IsNullOrEmpty(S.Status) ? S.Status
                     : S.Fault != "" ? "Unavailable  ·  " + S.Fault
                     : "Updated "
@@ -218,6 +218,12 @@ namespace TrayScope
                 );
                 return V(
                     temps,
+                    Gap(4),
+                    Live(
+                        () => N.TempSource != "" ? N.TempSource : "Open Sensors to set up CPU readings",
+                        12,
+                        U.Muted
+                    ),
                     Gap(7),
                     CompactGraph(m),
                     U.Sep(10),

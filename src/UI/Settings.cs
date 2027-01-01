@@ -128,11 +128,30 @@ namespace TrayScope
                             () => P.Gpu = !P.Gpu
                         ),
                         Switch(
-                            "CPU sensors",
-                            "Read Core Temp shared memory or local LibreHardwareMonitor data.",
+                            "CPU temperatures",
+                            "Pause all CPU temperature polling by switching this off.",
                             P.Sensors,
                             () => P.Sensors = !P.Sensors
                         ),
+                        Setting(
+                            "Built-in CPU reader",
+                            U.Button(
+                                P.NativeCpu == true && P.Sensors ? "Configure" : "Enable readings",
+                                S.ChooseCpu
+                            )
+                        ),
+                        Setting(
+                            "Display and graph",
+                            Select(
+                                new[] { "Package / die", "Hottest core" },
+                                P.PreferCore ? 1 : 0,
+                                i => P.PreferCore = i == 1
+                            )
+                        ),
+                        U.Note(
+                            "Both readings are logged when available. The display uses the available reading if your first choice is missing."
+                        ),
+                        U.Sep(),
                         Switch(
                             "Top processes",
                             "Rank local CPU time and working set. Names stay out of CSV files.",
@@ -160,7 +179,7 @@ namespace TrayScope
                         ),
                         Switch(
                             "CPU warning",
-                            "Show a tray warning and play a sound, at most once per minute.",
+                            "Warn on the warmer CPU reading, at most once per minute.",
                             P.Alert,
                             () => P.Alert = !P.Alert
                         ),
@@ -617,7 +636,7 @@ namespace TrayScope
                             ),
                             U.Sep(17),
                             U.Note(
-                                "Independent Windows system monitor inspired by Stats for macOS. Measurements stay on this PC. No account, telemetry service or bundled kernel driver."
+                                "Independent Windows system monitor inspired by Stats for macOS. Measurements stay on this PC. The optional CPU reader uses the bundled BlackSharp libraries and signed HAWK driver."
                             ),
                             Gap(15),
                             Line("Sensor source", () => N.TempSource == "" ? Fmt.Missing : N.TempSource),
@@ -642,7 +661,11 @@ namespace TrayScope
                                 "github.com/felirami/TrayScope   ·   Inspired by github.com/exelban/stats"
                             ),
                             Gap(14),
-                            H(U.Button("Exit TrayScope", S.Exit))
+                            H(
+                                U.Button("Open-source licenses", () => SensorChoice.Notices(U)),
+                                Space(9),
+                                U.Button("Exit TrayScope", S.Exit)
+                            )
                         )
                     );
                     break;
@@ -744,7 +767,7 @@ namespace TrayScope
                 ),
                 Gap(16),
                 Pair(
-                    Section("Max fans · AC power"),
+                    V(Section("Max fans · AC power"), Live(() => S.Viewed.CpuBasis, 12, U.Muted)),
                     Select(
                         new[] { "All loads", "GPU ≥ 50%" },
                         S.LoadedOnly ? 1 : 0,

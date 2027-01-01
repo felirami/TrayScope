@@ -55,6 +55,8 @@ namespace TrayScope
                 return false;
             s.CoreTemp = temps;
             s.CpuTemp = peak;
+            s.HottestCore = peak;
+            s.SourceCode = "CoreTemp";
             s.TempSource = "Core Temp · hottest core";
             double mhz = view.ReadSingle(2572);
             if (mhz > 0 && mhz < 15000)
@@ -75,7 +77,7 @@ namespace TrayScope
         private DateTime nextCheck;
         private bool seen;
 
-        public void Read(Sample s)
+        public void Read(Sample s, bool preferCore)
         {
             if (DateTime.UtcNow < nextCheck)
                 return;
@@ -114,7 +116,12 @@ namespace TrayScope
                                 && !Fmt.Valid(s.CpuWatts)
                             )
                                 s.CpuWatts = v;
-                            if (!temp || !(v > 0 && v < 150))
+                            if (
+                                !temp
+                                || !(v > 0 && v < 150)
+                                || name.Contains("distance")
+                                || name.Contains("tjmax")
+                            )
                                 continue;
                             if (
                                 cpu
@@ -132,11 +139,17 @@ namespace TrayScope
                         }
                     if (!Fmt.Valid(s.CpuTemp))
                     {
-                        s.CpuTemp = Fmt.Valid(core) ? core : package;
+                        bool useCore = Fmt.Valid(core) && (preferCore || !Fmt.Valid(package));
+                        s.CpuTemp = useCore ? core : package;
+                        s.HottestCore = core;
+                        s.PackageTemp = package;
                         if (Fmt.Valid(s.CpuTemp))
-                            s.TempSource = Fmt.Valid(core)
+                        {
+                            s.SourceCode = useCore ? "LibreCore" : "LibrePackage";
+                            s.TempSource = useCore
                                 ? "LibreHardwareMonitor · core"
                                 : "LibreHardwareMonitor · package";
+                        }
                     }
                     seen = true;
                 }

@@ -102,6 +102,8 @@ namespace TrayScope
             Hotkey,
             Bluetooth,
             StartSmall;
+        public bool? NativeCpu;
+        public bool PreferCore;
         public bool FanAlerts = true,
             Sensors = true,
             Processes = true,
@@ -194,6 +196,10 @@ namespace TrayScope
                 p.Hotkey = flag("hotkey", false);
                 p.Bluetooth = flag("bluetooth", false);
                 p.Sensors = flag("sensors", true);
+                bool enabled;
+                if (bool.TryParse(get("nativeCpu"), out enabled))
+                    p.NativeCpu = enabled;
+                p.PreferCore = flag("preferCore", false);
                 p.Gpu = flag("gpu", true);
                 p.Processes = flag("processes", true);
                 p.StartSmall = flag("small", false);
@@ -258,6 +264,8 @@ namespace TrayScope
                 "hotkey=" + Hotkey,
                 "bluetooth=" + Bluetooth,
                 "sensors=" + Sensors,
+                "nativeCpu=" + NativeCpu,
+                "preferCore=" + PreferCore,
                 "processes=" + Processes,
                 "gpu=" + Gpu,
                 "small=" + StartSmall,

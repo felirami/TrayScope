@@ -36,6 +36,7 @@ namespace TrayScope
         public Action<string> Message = delegate { };
         public Action<Plan?, Cooling?> Control = delegate { };
         public Action Elevate = delegate { };
+        public Action ChooseCpu = delegate { };
         public Action Exit = delegate { };
 
         public bool HasLegion()
@@ -57,7 +58,7 @@ namespace TrayScope
         }
         public bool Hot
         {
-            get { return Now.CpuTemp >= Pref.Threshold; }
+            get { return Now.AlertTemperature >= Pref.Threshold; }
         }
 
         public State(Preferences preferences, string dir)

@@ -183,9 +183,7 @@ namespace TrayScope
                 panel.Children.Clear();
                 if (N.CoreTemp.Length == 0)
                 {
-                    panel.Children.Add(
-                        U.Note("Per-core readings need Core Temp running in absolute temperature mode.")
-                    );
+                    panel.Children.Add(U.Note("Individual core temperatures are unavailable."));
                     return;
                 }
                 for (int i = 0; i < Math.Min(N.CoreTemp.Length, 32); i += columns)
@@ -401,17 +399,32 @@ namespace TrayScope
                     Stat("GPU", () => Fmt.C(N.GpuTemp), Hue(Module.Gpu)),
                     Stat("CPU alert", () => P.Alert ? P.Threshold + "°C" : "Off", S.Hot ? U.Alert : U.Muted)
                 );
+                var note = Live(
+                    () =>
+                        !P.Sensors ? "CPU temperature monitoring is off."
+                        : N.SensorNote != "" ? N.SensorNote
+                        : P.NativeCpu != true && !Fmt.Valid(N.CpuTemp)
+                            ? "Choose Set up to enable built-in CPU readings."
+                        : "Alerts use the higher of the package and hottest core readings.",
+                    12,
+                    U.Muted
+                );
+                note.TextWrapping = TextWrapping.Wrap;
                 foot = Card(
                     V(
-                        Section("Processor sensors"),
-                        Gap(5),
+                        Pair(Section("Processor sensors"), U.Button("Set up", S.ChooseCpu)),
+                        Gap(3),
                         Live(() => N.TempSource != "" ? N.TempSource : "CPU sensor offline", 12, U.Muted),
+                        Gap(9),
+                        Col(
+                            10,
+                            Stat("Package / die", () => Fmt.C(N.PackageTemp), null, 17),
+                            Stat("Hottest core", () => Fmt.C(N.HottestCore), null, 17)
+                        ),
                         Gap(12),
                         CoreHeat(4),
                         Gap(4),
-                        U.Note(
-                            "Run Core Temp or LibreHardwareMonitor separately. Missing values stay blank in session logs."
-                        )
+                        note
                     )
                 );
                 extra = Card(V(Section("Cooling"), Gap(7), Controls(false)));

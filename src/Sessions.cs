@@ -80,6 +80,31 @@ namespace TrayScope
         public readonly ThermalSketch Chart = new ThermalSketch();
         public int Total,
             Warnings;
+        string comparisonSource;
+        public bool MixedSources { get; private set; }
+        public string CpuBasis
+        {
+            get
+            {
+                if (MixedSources)
+                    return "Mixed CPU sensors";
+                switch (comparisonSource)
+                {
+                    case "NativePackage":
+                        return "Built-in package / die";
+                    case "NativeCore":
+                        return "Built-in hottest core";
+                    case "CoreTemp":
+                        return "Core Temp";
+                    case "LibrePackage":
+                        return "Libre package";
+                    case "LibreCore":
+                        return "Libre hottest core";
+                    default:
+                        return Count > 0 ? "Legacy CPU reading" : "";
+                }
+            }
+        }
         public DateTimeOffset Start,
             End;
 
@@ -106,7 +131,14 @@ namespace TrayScope
             Cpu.Add(s.CpuTemp);
             Gpu.Add(s.GpuTemp);
             if (s.Eligible)
+            {
+                string source = Sessions.KnownSource(s.SourceCode);
+                if (comparisonSource == null)
+                    comparisonSource = source;
+                else if (comparisonSource != source)
+                    MixedSources = true;
                 (s.Plan == Plan.Balanced ? Balanced : Performance).Add(s);
+            }
             if (Loaded != null && s.Gpu >= 50)
                 Loaded.Add(s, warning);
         }
@@ -115,6 +147,8 @@ namespace TrayScope
         {
             if (Count == 0)
                 return "Plug in and run both fans at maximum for a plan comparison.";
+            if (MixedSources)
+                return "CPU sensor changed during this session. Repeat both plans with the same reading selected.";
             if (Math.Min(Balanced.Count, Performance.Count) < 30)
                 return "Collect at least 30 full-speed samples on each plan. Repeat the same game scene.";
             if (!Fmt.Valid(Balanced.Load.Mean + Performance.Load.Mean))
@@ -137,7 +171,7 @@ namespace TrayScope
     internal sealed class Sessions
     {
         public const string Header =
-            "time_local,windows_plan,firmware_mode,plugged_in,max_requested,fan1_rpm,fan2_rpm,hottest_core_C,gpu_C,gpu_load_pct,gpu_W,cpu_load_pct,ram_pct,download_KiBs,upload_KiBs,cpu_warning,comparison_sample,read_KiBs,write_KiBs,battery_pct,cpu_MHz,cpu_W,vram_MiB,alert_threshold_C,temperature_source";
+            "time_local,windows_plan,firmware_mode,plugged_in,max_requested,fan1_rpm,fan2_rpm,hottest_core_C,gpu_C,gpu_load_pct,gpu_W,cpu_load_pct,ram_pct,download_KiBs,upload_KiBs,cpu_warning,comparison_sample,read_KiBs,write_KiBs,battery_pct,cpu_MHz,cpu_W,vram_MiB,alert_threshold_C,temperature_source,cpu_C,cpu_package_C";
         public SessionStats Stats = new SessionStats();
         public string PathName;
         public bool Recording;
@@ -155,18 +189,24 @@ namespace TrayScope
             return Fmt.Valid(value) ? value.ToString("0.###", Fmt.Inv) : "";
         }
 
+        // Logs accept only known sources, numeric values and enums. Never export device names.
+        internal static string KnownSource(string value)
+        {
+            switch (value)
+            {
+                case "NativePackage":
+                case "NativeCore":
+                case "CoreTemp":
+                case "LibrePackage":
+                case "LibreCore":
+                    return value;
+                default:
+                    return "";
+            }
+        }
+
         internal static string Encode(Sample s, int threshold)
         {
-            // Only known enum labels, ISO timestamps and numeric values. No free-form system strings.
-            string source =
-                s.TempSource.StartsWith("Core Temp", StringComparison.Ordinal) ? "CoreTemp"
-                : s.TempSource.StartsWith("LibreHardwareMonitor", StringComparison.Ordinal)
-                    ? (
-                        s.TempSource.EndsWith("package", StringComparison.Ordinal)
-                            ? "LibrePackage"
-                            : "LibreCore"
-                    )
-                : "";
             return string.Join(
                 ",",
                 new[]
@@ -178,7 +218,7 @@ namespace TrayScope
                     s.Max.ToString(),
                     s.FanA < 0 ? "" : s.FanA.ToString(Fmt.Inv),
                     s.FanB < 0 ? "" : s.FanB.ToString(Fmt.Inv),
-                    Scalar(s.CpuTemp),
+                    Scalar(s.HottestCore),
                     Scalar(s.GpuTemp),
                     Scalar(s.Gpu),
                     Scalar(s.GpuWatts),
@@ -186,7 +226,7 @@ namespace TrayScope
                     Scalar(s.RamPc),
                     Scalar(s.Down / 1024),
                     Scalar(s.Up / 1024),
-                    (s.CpuTemp >= threshold).ToString(),
+                    (s.AlertTemperature >= threshold).ToString(),
                     s.Eligible.ToString(),
                     Scalar(s.Read / 1024),
                     Scalar(s.Write / 1024),
@@ -195,7 +235,9 @@ namespace TrayScope
                     Scalar(s.CpuWatts),
                     Scalar(s.Vram / Fmt.MiB),
                     threshold.ToString(Fmt.Inv),
-                    source,
+                    KnownSource(s.SourceCode),
+                    Scalar(s.CpuTemp),
+                    Scalar(s.PackageTemp),
                 }
             );
         }
@@ -234,7 +276,7 @@ namespace TrayScope
                     byte[] bytes = Utf8.GetBytes(Encode(s, threshold) + "\r\n");
                     stream.Write(bytes, 0, bytes.Length);
                 }
-                Stats.Add(s, s.CpuTemp >= threshold);
+                Stats.Add(s, s.AlertTemperature >= threshold);
             }
             catch (Exception ex)
             {
@@ -278,6 +320,9 @@ namespace TrayScope
                     || names[16] != "comparison_sample"
                 )
                     throw new InvalidDataException("Choose a TrayScope or Legion Cooling session CSV.");
+                int cpu = Array.IndexOf(names, "cpu_C"),
+                    package = Array.IndexOf(names, "cpu_package_C"),
+                    source = Array.IndexOf(names, "temperature_source");
                 string line;
                 while ((line = reader.ReadLine()) != null)
                 {
@@ -298,7 +343,12 @@ namespace TrayScope
                     s.Max = a[4] == "True";
                     s.FanA = Integer(a[5]);
                     s.FanB = Integer(a[6]);
-                    s.CpuTemp = Number(a[7], 150);
+                    s.HottestCore = Number(a[7], 150);
+                    s.CpuTemp = cpu < 0 ? s.HottestCore : Number(a[cpu], 150);
+                    if (package >= 0)
+                        s.PackageTemp = Number(a[package], 150);
+                    if (source >= 0)
+                        s.SourceCode = KnownSource(a[source]);
                     s.GpuTemp = Number(a[8], 150);
                     s.Gpu = Number(a[9], 100);
                     s.GpuWatts = Number(a[10], 3000);

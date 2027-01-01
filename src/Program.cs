@@ -16,17 +16,30 @@ using Microsoft.Win32;
 [assembly: AssemblyTitle("TrayScope")]
 [assembly: AssemblyDescription("Local Windows system monitor and tray widgets")]
 [assembly: AssemblyProduct("TrayScope")]
-[assembly: AssemblyVersion("0.1.0.0")]
-[assembly: AssemblyFileVersion("0.1.0.0")]
+[assembly: AssemblyVersion("0.2.0.0")]
+[assembly: AssemblyFileVersion("0.2.0.0")]
 [assembly: DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
 
 namespace TrayScope
 {
     internal static class Program
     {
+        internal static bool Relaunch(string args)
+        {
+            var info = new ProcessStartInfo(Assembly.GetExecutingAssembly().Location, args)
+            {
+                UseShellExecute = true,
+                Verb = "runas",
+            };
+            using (var child = Process.Start(info))
+                return child != null;
+        }
+
         [STAThread]
         public static int Main(string[] args)
         {
+            if (args.Length > 0 && args[0] == "--cpu-reader")
+                return CpuBridge.Serve(args);
             string key = @"Local\TrayScope-" + WindowsIdentity.GetCurrent().User.Value;
             bool restart = Array.IndexOf(args, "--elevated") >= 0;
             using (var gate = new Mutex(false, key))
@@ -66,8 +79,32 @@ namespace TrayScope
                     using (var signal = new EventWaitHandle(false, EventResetMode.AutoReset, key + "-show"))
                     {
                         System.Windows.Forms.Application.EnableVisualStyles();
+                        var prefs = Preferences.Load(Preferences.Settings);
+                        bool limited = Array.IndexOf(args, "--basic") >= 0;
+                        if (!limited && !prefs.NativeCpu.HasValue && prefs.Sensors)
+                        {
+                            bool? choice = SensorChoice.Ask(prefs);
+                            if (!choice.HasValue)
+                                return 0;
+                            prefs.NativeCpu = choice.Value;
+                            try
+                            {
+                                prefs.Save(Preferences.Settings);
+                            }
+                            catch (Exception)
+                            {
+                                limited = true;
+                                MessageBox.Show(
+                                    "TrayScope could not save your choice. Basic monitoring will continue for this session.",
+                                    "TrayScope"
+                                );
+                            }
+                        }
+                        // A modal first-run window runs a nested dispatcher. Create Application only
+                        // after it closes so WPF cannot fire Startup before the host is attached.
                         var app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
-                        var host = new Host(app, signal);
+                        var host = new Host(app, signal, new State(prefs, Preferences.LogRoot));
+                        host.Limited = limited;
                         app.Startup += delegate
                         {
                             host.Start(args);
@@ -105,6 +142,8 @@ namespace TrayScope
         [DllImport("user32.dll")]
         static extern bool UnregisterHotKey(IntPtr window, int id);
 
+        internal bool Limited;
+        bool resetCpu;
         readonly Application app;
         readonly State state;
         readonly BackgroundWorker worker = new BackgroundWorker();
@@ -146,6 +185,7 @@ namespace TrayScope
 
             design = new Design(state.Pref);
             main = new Dashboard(state);
+            app.MainWindow = main;
             handle = new WindowInteropHelper(main).EnsureHandle();
             HwndSource.FromHwnd(handle).AddHook(Hook);
 
@@ -162,6 +202,7 @@ namespace TrayScope
             state.Exit = Quit;
             state.Control = Request;
             state.Elevate = Elevate;
+            state.ChooseCpu = ChooseCpu;
             state.Message = msg => Notify(msg, true);
 
             if (state.Pref.Logging || Array.IndexOf(args, "--log") >= 0)
@@ -385,6 +426,9 @@ namespace TrayScope
             public bool Change,
                 Tasks,
                 Sensors,
+                NativeCpu,
+                ResetCpu,
+                PreferCore,
                 Graphics,
                 Bluetooth;
             public Plan? Plan;
@@ -406,10 +450,14 @@ namespace TrayScope
                 Cooling = pendingCooling,
                 Tasks = p.Processes,
                 Sensors = p.Sensors,
+                NativeCpu = p.NativeCpu == true && !Limited,
+                ResetCpu = resetCpu,
+                PreferCore = p.PreferCore,
                 Graphics = p.Gpu,
                 Bluetooth = p.Bluetooth,
             };
             running = true;
+            resetCpu = false;
             pending = false;
             worker.RunWorkerAsync(job);
         }
@@ -419,6 +467,8 @@ namespace TrayScope
             var job = (Job)e.Argument;
             if (monitor == null)
                 monitor = new Monitor();
+            if (job.ResetCpu)
+                monitor.ResetCpu();
             if (job.Change)
             {
                 try
@@ -430,7 +480,14 @@ namespace TrayScope
                     job.Error = ex.Message;
                 }
             }
-            job.Data = monitor.Read(job.Tasks, job.Sensors, job.Graphics, job.Bluetooth);
+            job.Data = monitor.Read(
+                job.Tasks,
+                job.Sensors,
+                job.Graphics,
+                job.Bluetooth,
+                job.NativeCpu,
+                job.PreferCore
+            );
             job.Fault = string.Join(", ", monitor.Errors.Keys);
             e.Result = job;
         }
@@ -457,6 +514,9 @@ namespace TrayScope
                 state.Fault = job.Fault;
                 if (job.Change)
                     state.Working = false;
+                if (Limited && job.Sensors && state.Pref.NativeCpu == true)
+                    job.Data.SensorNote =
+                        "Basic monitoring is active. Choose Set up to allow hardware access.";
                 state.Push(job.Data);
                 if (before != state.CanControl)
                     ScheduleRebuild();
@@ -486,39 +546,50 @@ namespace TrayScope
                     lastWarning = DateTime.UtcNow;
                     tray.Notify(
                         "CPU temperature warning",
-                        Fmt.C(job.Data.CpuTemp) + " reported. Check cooling and reduce load.",
+                        Fmt.C(job.Data.AlertTemperature) + " reported. Check cooling and reduce load.",
                         true
                     );
                     System.Media.SystemSounds.Exclamation.Play();
                 }
             }
-            if (pending)
+            if (pending || resetCpu)
                 Begin();
+        }
+
+        void ChooseCpu()
+        {
+            if (state.Working)
+                return;
+            var pref = state.Pref;
+            bool? choice = SensorChoice.Ask(pref);
+            if (!choice.HasValue)
+                return;
+            Limited = false;
+            pref.NativeCpu = choice.Value;
+            pref.Sensors = true;
+            state.Changed();
+            resetCpu = true;
+            Begin();
         }
 
         void Elevate()
         {
-            if (Legion.Elevated || !Legion.Matched || state.Working)
+            if (Legion.Elevated || state.Working)
                 return;
             try
             {
-                var info = new ProcessStartInfo(
-                    Assembly.GetExecutingAssembly().Location,
-                    "--elevated --sensors" + (state.Log.Recording ? " --log" : "")
+                if (
+                    Program.Relaunch(
+                        "--elevated --sensors"
+                            + (state.Log.Recording ? " --log" : "")
+                            + (Limited ? " --basic" : "")
+                    )
                 )
-                {
-                    UseShellExecute = true,
-                    Verb = "runas",
-                };
-                using (var child = Process.Start(info))
-                {
-                    if (child != null)
-                        Quit();
-                }
+                    Quit();
             }
             catch (Win32Exception)
             {
-                Notify("Elevation canceled. Monitoring continues.", false);
+                Notify("Fan control access canceled. Monitoring continues.", false);
             }
         }
 
@@ -560,8 +631,13 @@ namespace TrayScope
                 UnregisterHotKey(handle, 92);
             if (tray != null)
                 tray.Dispose();
-            if (!running && monitor != null)
-                monitor.Dispose();
+            if (monitor != null)
+            {
+                if (running)
+                    monitor.ReleaseCpu();
+                else
+                    monitor.Dispose();
+            }
         }
     }
 }
