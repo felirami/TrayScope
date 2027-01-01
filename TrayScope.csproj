@@ -22,7 +22,8 @@
     <Reference Include="System.Windows.Forms" />
   </ItemGroup>
   <Target Name="RestoreSensorAssemblies" BeforeTargets="PrepareForBuild">
-    <Exec Command="powershell.exe -NoProfile -File &quot;$(MSBuildProjectDirectory)\tools\RestoreSensors.ps1&quot;" />
+    <Exec Command="&quot;$(SystemRoot)\System32\WindowsPowerShell\v1.0\powershell.exe&quot; -NoProfile -File &quot;$(MSBuildProjectDirectory)\tools\RestoreSensors.ps1&quot;"
+          EnvironmentVariables="PSModulePath=$(SystemRoot)\System32\WindowsPowerShell\v1.0\Modules" />
     <ReadLinesFromFile File="out\sensor-libs\assemblies.txt">
       <Output TaskParameter="Lines" ItemName="SensorDll" />
     </ReadLinesFromFile>
